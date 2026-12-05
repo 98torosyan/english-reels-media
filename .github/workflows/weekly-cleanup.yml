@@ -1,0 +1,32 @@
+name: Weekly clean-up
+# Every Saturday night: the media site keeps only its current files, as one fresh commit.
+# Instagram and YouTube keep their own copies; old copies here are not needed and would make the repo too big.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "40 23 * * 5"   # Saturday 03:40 Yerevan, when nothing is rendered or published
+permissions:
+  contents: write
+concurrency:
+  group: media-squash
+  cancel-in-progress: false
+jobs:
+  squash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: media
+          fetch-depth: 1
+      - name: Replace the history with one commit of the current files
+        run: |
+          git config user.name 98torosyan
+          git config user.email "$(git log -1 --format=%ae)"
+          before=$(git rev-parse HEAD)
+          git checkout -q --orphan fresh
+          git add -A
+          git commit -qm "Media as of $(TZ=Asia/Yerevan date +%Y-%m-%d)"
+          # only if nothing new arrived meanwhile, so no render is ever lost
+          git push --force-with-lease=media:$before origin fresh:media
+          du -sh . --exclude=.git
