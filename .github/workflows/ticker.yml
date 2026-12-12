@@ -1,0 +1,49 @@
+name: Publish ticker
+# Wakes the workflows of 98torosyan/english-reels on time. GitHub's own schedules there often start hours late, so this
+# chain is the clock: one run lasts ~5.5 h and then starts the next one itself; the cron below only restarts a broken chain.
+#   publisher      :05 and :35, 10:00–23:00 Yerevan
+#   render-ahead   04:05 and 15:05 (makes the next three days of posts; the second run catches anything the first missed)
+#   watchdog       :50 every second hour (late posts, failed runs, token, runway)
+#   analytics      08:20
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */4 * * *"   # backup starter in case the chain ever stops
+permissions:
+  actions: write
+concurrency:
+  group: ticker
+  cancel-in-progress: false
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Wake the workflows on time (Yerevan time)
+        env:
+          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+        run: |
+          if [ -z "$PUBLISH_TOKEN" ]; then echo "PUBLISH_TOKEN secret is missing: stopping the chain"; exit 1; fi
+          wake() {   # $1 workflow file, $2 extra JSON for inputs ('' for none)
+            body='{"ref":"main"'"$2"'}'
+            code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+              -H "Authorization: Bearer $PUBLISH_TOKEN" -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/98torosyan/english-reels/actions/workflows/$1/dispatches -d "$body")
+            echo "$(TZ=Asia/Yerevan date +%H:%M) woke $1: HTTP $code"
+            # 204 = accepted; anything else (expired PUBLISH_TOKEN, outage) shows as a red error on the run
+            [ "$code" = "204" ] || echo "::error::$1 could not be woken (HTTP $code). Check that PUBLISH_TOKEN has not expired."
+          }
+          end=$(( $(date +%s) + 330*60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            m=$(TZ=Asia/Yerevan date +%-M); h=$(TZ=Asia/Yerevan date +%-H); did=0
+            if { [ "$m" -eq 5 ] || [ "$m" -eq 35 ]; } && [ "$h" -ge 10 ] && [ "$h" -le 23 ]; then wake publish.yml ',"inputs":{"dry_run":"false"}'; did=1; fi
+            if [ "$m" -eq 5 ] && { [ "$h" -eq 4 ] || [ "$h" -eq 15 ]; }; then wake render-ahead.yml ''; did=1; fi
+            if [ "$m" -eq 50 ] && [ $((h % 2)) -eq 0 ]; then wake watchdog.yml ''; did=1; fi
+            if [ "$m" -eq 20 ] && [ "$h" -eq 8 ]; then wake analytics.yml ''; did=1; fi
+            [ "$did" = 1 ] && sleep 61
+            sleep 20
+          done
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ticker.yml -R ${{ github.repository }} --ref media
