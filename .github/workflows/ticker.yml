@@ -25,6 +25,9 @@ jobs:
         run: |
           echo "TICK_START=$(date +%s)" >> "$GITHUB_ENV"
           if [ -z "$PUBLISH_TOKEN" ]; then echo "PUBLISH_TOKEN secret is missing: stopping the chain"; exit 1; fi
+          exp=$(curl -sI --max-time 30 -H "Authorization: Bearer $PUBLISH_TOKEN" https://api.github.com/rate_limit | tr -d '\r' | awk -F': ' 'tolower($1)=="github-authentication-token-expiration"{print $2}') || exp=""
+          echo "PUBLISH_TOKEN expires: ${exp:-never}"
+          if [ -n "$exp" ] && [ $(( ($(date -d "$exp" +%s) - $(date +%s)) / 86400 )) -lt 14 ]; then echo "::error::PUBLISH_TOKEN expires on $exp: make a new one and update the secret"; fi
           wake() {   # $1 workflow file, $2 extra JSON for inputs ('' for none)
             body='{"ref":"main"'"$2"'}'
             # a network error must never stop the clock: it is reported and the loop goes on (11 Dec 2026: one failed
@@ -43,6 +46,8 @@ jobs:
             if [ "$m" -eq 5 ] && { [ "$h" -eq 4 ] || [ "$h" -eq 15 ]; }; then wake render-ahead.yml ''; did=1; fi
             if [ "$m" -eq 50 ] && [ $((h % 2)) -eq 0 ]; then wake watchdog.yml ''; did=1; fi
             if [ "$m" -eq 20 ] && [ "$h" -eq 8 ]; then wake analytics.yml ''; did=1; fi
+            dow=$(TZ=Asia/Yerevan date +%u)   # Wednesday and Saturday: the weekly YouTube listening lesson
+            if [ "$m" -eq 7 ] && [ "$h" -eq 9 ] && { [ "$dow" -eq 3 ] || [ "$dow" -eq 6 ]; }; then wake youtube-lesson.yml ''; did=1; fi
             [ "$did" = 1 ] && sleep 61
             sleep 20
           done

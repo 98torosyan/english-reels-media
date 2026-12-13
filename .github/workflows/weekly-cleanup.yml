@@ -21,6 +21,9 @@ jobs:
           fetch-depth: 1
       - name: Replace the history with one commit of the current files
         run: |
+          # GitHub starts this schedule hours late (12 Dec: 16:28): never during posting and rendering hours
+          h=$(TZ=Asia/Yerevan date +%-H)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$h" -ge 9 ]; then echo "Posting hours ($h:00 Yerevan): skipped, next week"; exit 0; fi
           git config user.name 98torosyan
           git config user.email "$(git log -1 --format=%ae)"
           before=$(git rev-parse HEAD)
