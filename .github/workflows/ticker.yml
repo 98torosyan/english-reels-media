@@ -8,7 +8,7 @@ name: Publish ticker
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 */4 * * *"   # backup starter in case the chain ever stops
+    - cron: "17 * * * *"   # backup starter in case the chain ever stops (hourly; a second run just waits its turn)
 permissions:
   actions: write
 concurrency:
@@ -23,12 +23,15 @@ jobs:
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
         run: |
+          echo "TICK_START=$(date +%s)" >> "$GITHUB_ENV"
           if [ -z "$PUBLISH_TOKEN" ]; then echo "PUBLISH_TOKEN secret is missing: stopping the chain"; exit 1; fi
           wake() {   # $1 workflow file, $2 extra JSON for inputs ('' for none)
             body='{"ref":"main"'"$2"'}'
-            code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            # a network error must never stop the clock: it is reported and the loop goes on (11 Dec 2026: one failed
+            # curl ended the step, the next run was never started, and no post went out for 19 hours)
+            code=$(curl -s --max-time 30 --retry 2 --retry-delay 5 -o /dev/null -w "%{http_code}" -X POST \
               -H "Authorization: Bearer $PUBLISH_TOKEN" -H "Accept: application/vnd.github+json" \
-              https://api.github.com/repos/98torosyan/english-reels/actions/workflows/$1/dispatches -d "$body")
+              https://api.github.com/repos/98torosyan/english-reels/actions/workflows/$1/dispatches -d "$body") || code=000
             echo "$(TZ=Asia/Yerevan date +%H:%M) woke $1: HTTP $code"
             # 204 = accepted; anything else (expired PUBLISH_TOKEN, outage) shows as a red error on the run
             [ "$code" = "204" ] || echo "::error::$1 could not be woken (HTTP $code). Check that PUBLISH_TOKEN has not expired."
@@ -44,6 +47,13 @@ jobs:
             sleep 20
           done
       - name: Start the next run
+        # also after a failed step (a stopped chain cost 19 hours on 11 Dec 2026), but only when the run lasted a while:
+        # a run that fails at once must not start the next one at once (endless loop); the hourly cron restarts it then.
+        # (A job stopped by timeout-minutes counts as cancelled; the loop ends at 330 min, well inside the 350.)
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ticker.yml -R ${{ github.repository }} --ref media
+        run: |
+          if [ $(( $(date +%s) - ${TICK_START:-0} )) -lt 1800 ]; then echo "::error::The ticker stopped early; the hourly cron restarts it"; exit 1; fi
+          for k in 1 2 3 4 5; do gh workflow run ticker.yml -R ${{ github.repository }} --ref media && exit 0; sleep 30; done
+          echo "::error::The next ticker run could not be started"; exit 1
