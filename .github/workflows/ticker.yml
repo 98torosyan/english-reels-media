@@ -52,7 +52,7 @@ jobs:
             if [ "$m" -eq 7 ] && [ "$h" -eq 9 ] && { [ "$dow" -eq 3 ] || [ "$dow" -eq 6 ]; }; then wake youtube-lesson.yml ',"inputs":{"next":"true"}'; did=1; fi
             # Saturday 03:40: the weekly clean-up of this repo (a woken run is not skipped by its own late-start check)
             if [ "$m" -eq 40 ] && [ "$h" -eq 3 ] && [ "$dow" -eq 6 ]; then
-              timeout 60 gh workflow run weekly-cleanup.yml -R "$GITHUB_REPOSITORY" --ref media && echo "03:40 woke weekly-cleanup.yml" \
+              timeout 60 gh workflow run weekly-cleanup.yml -R "$GITHUB_REPOSITORY" --ref media && echo "$(TZ=Asia/Yerevan date +%H:%M) woke weekly-cleanup.yml" \
                 || echo "::error::weekly-cleanup.yml could not be woken"
               did=1
             fi
