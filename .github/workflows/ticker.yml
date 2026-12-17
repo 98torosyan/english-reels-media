@@ -5,6 +5,7 @@ name: Publish ticker
 #   render-ahead   04:05 and 15:05 (makes the next three days of posts; the second run catches anything the first missed)
 #   watchdog       :50 every second hour (late posts, failed runs, token, runway)
 #   analytics      08:20
+#   weekly clean-up Saturday 03:40 (its own schedule here starts hours late and then skips itself, so the media history kept growing)
 on:
   workflow_dispatch:
   schedule:
@@ -22,6 +23,7 @@ jobs:
       - name: Wake the workflows on time (Yerevan time)
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "TICK_START=$(date +%s)" >> "$GITHUB_ENV"
           if [ -z "$PUBLISH_TOKEN" ]; then echo "PUBLISH_TOKEN secret is missing: stopping the chain"; exit 1; fi
@@ -48,6 +50,12 @@ jobs:
             if [ "$m" -eq 20 ] && [ "$h" -eq 8 ]; then wake analytics.yml ''; did=1; fi
             dow=$(TZ=Asia/Yerevan date +%u)   # Wednesday and Saturday: the weekly YouTube listening lesson
             if [ "$m" -eq 7 ] && [ "$h" -eq 9 ] && { [ "$dow" -eq 3 ] || [ "$dow" -eq 6 ]; }; then wake youtube-lesson.yml ',"inputs":{"next":"true"}'; did=1; fi
+            # Saturday 03:40: the weekly clean-up of this repo (a woken run is not skipped by its own late-start check)
+            if [ "$m" -eq 40 ] && [ "$h" -eq 3 ] && [ "$dow" -eq 6 ]; then
+              timeout 60 gh workflow run weekly-cleanup.yml -R "$GITHUB_REPOSITORY" --ref media && echo "03:40 woke weekly-cleanup.yml" \
+                || echo "::error::weekly-cleanup.yml could not be woken"
+              did=1
+            fi
             [ "$did" = 1 ] && sleep 61
             sleep 20
           done
