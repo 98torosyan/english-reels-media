@@ -1,0 +1,72 @@
+name: Publish ticker
+# Wakes the workflows of 98torosyan/english-reels on time. GitHub's own schedules there often start hours late, so this
+# chain is the clock: one run lasts ~5.5 h and then starts the next one itself; the cron below only restarts a broken chain.
+#   publisher      :05 and :35, 10:00–23:00 Yerevan
+#   render-ahead   04:05 and 15:05 (makes the next three days of posts; the second run catches anything the first missed)
+#   watchdog       :50 every second hour (late posts, failed runs, token, runway)
+#   analytics      08:20
+#   weekly clean-up Saturday 03:40 (its own schedule here starts hours late and then skips itself, so the media history kept growing)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"   # backup starter in case the chain ever stops (hourly; a second run just waits its turn)
+permissions:
+  actions: write
+concurrency:
+  group: ticker
+  cancel-in-progress: false
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Wake the workflows on time (Yerevan time)
+        env:
+          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "TICK_START=$(date +%s)" >> "$GITHUB_ENV"
+          if [ -z "$PUBLISH_TOKEN" ]; then echo "PUBLISH_TOKEN secret is missing: stopping the chain"; exit 1; fi
+          exp=$(curl -sI --max-time 30 -H "Authorization: Bearer $PUBLISH_TOKEN" https://api.github.com/rate_limit | tr -d '\r' | awk -F': ' 'tolower($1)=="github-authentication-token-expiration"{print $2}') || exp=""
+          echo "PUBLISH_TOKEN expires: ${exp:-never}"
+          if [ -n "$exp" ] && [ $(( ($(date -d "$exp" +%s) - $(date +%s)) / 86400 )) -lt 14 ]; then echo "::error::PUBLISH_TOKEN expires on $exp: make a new one and update the secret"; fi
+          wake() {   # $1 workflow file, $2 extra JSON for inputs ('' for none)
+            body='{"ref":"main"'"$2"'}'
+            # a network error must never stop the clock: it is reported and the loop goes on (11 Dec 2026: one failed
+            # curl ended the step, the next run was never started, and no post went out for 19 hours)
+            code=$(curl -s --max-time 30 --retry 2 --retry-delay 5 -o /dev/null -w "%{http_code}" -X POST \
+              -H "Authorization: Bearer $PUBLISH_TOKEN" -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/98torosyan/english-reels/actions/workflows/$1/dispatches -d "$body") || code=000
+            echo "$(TZ=Asia/Yerevan date +%H:%M) woke $1: HTTP $code"
+            # 204 = accepted; anything else (expired PUBLISH_TOKEN, outage) shows as a red error on the run
+            [ "$code" = "204" ] || echo "::error::$1 could not be woken (HTTP $code). Check that PUBLISH_TOKEN has not expired."
+          }
+          end=$(( $(date +%s) + 330*60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            m=$(TZ=Asia/Yerevan date +%-M); h=$(TZ=Asia/Yerevan date +%-H); did=0
+            if { [ "$m" -eq 5 ] || [ "$m" -eq 35 ]; } && [ "$h" -ge 10 ] && [ "$h" -le 23 ]; then wake publish.yml ',"inputs":{"dry_run":"false"}'; did=1; fi
+            if [ "$m" -eq 5 ] && { [ "$h" -eq 4 ] || [ "$h" -eq 15 ]; }; then wake render-ahead.yml ''; did=1; fi
+            if [ "$m" -eq 50 ] && [ $((h % 2)) -eq 0 ]; then wake watchdog.yml ''; did=1; fi
+            if [ "$m" -eq 20 ] && [ "$h" -eq 8 ]; then wake analytics.yml ''; did=1; fi
+            dow=$(TZ=Asia/Yerevan date +%u)   # Wednesday and Saturday: the weekly YouTube listening lesson
+            if [ "$m" -eq 7 ] && [ "$h" -eq 9 ] && { [ "$dow" -eq 3 ] || [ "$dow" -eq 6 ]; }; then wake youtube-lesson.yml ',"inputs":{"next":"true"}'; did=1; fi
+            # Saturday 03:40: the weekly clean-up of this repo (a woken run is not skipped by its own late-start check)
+            if [ "$m" -eq 40 ] && [ "$h" -eq 3 ] && [ "$dow" -eq 6 ]; then
+              timeout 60 gh workflow run weekly-cleanup.yml -R "$GITHUB_REPOSITORY" --ref media && echo "$(TZ=Asia/Yerevan date +%H:%M) woke weekly-cleanup.yml" \
+                || echo "::error::weekly-cleanup.yml could not be woken"
+              did=1
+            fi
+            [ "$did" = 1 ] && sleep 61
+            sleep 20
+          done
+      - name: Start the next run
+        # also after a failed step (a stopped chain cost 19 hours on 11 Dec 2026), but only when the run lasted a while:
+        # a run that fails at once must not start the next one at once (endless loop); the hourly cron restarts it then.
+        # (A job stopped by timeout-minutes counts as cancelled; the loop ends at 330 min, well inside the 350.)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ $(( $(date +%s) - ${TICK_START:-0} )) -lt 1800 ]; then echo "::error::The ticker stopped early; the hourly cron restarts it"; exit 1; fi
+          for k in 1 2 3 4 5; do gh workflow run ticker.yml -R ${{ github.repository }} --ref media && exit 0; sleep 30; done
+          echo "::error::The next ticker run could not be started"; exit 1
